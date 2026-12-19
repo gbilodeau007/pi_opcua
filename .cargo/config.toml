@@ -1,0 +1,17 @@
+# Static Linux builds, linked with Rust's own linker (no cross gcc needed):
+#   cargo build --release --target x86_64-unknown-linux-musl       (Linux PC)
+#   cargo build --release --target aarch64-unknown-linux-musl      (64-bit Raspberry Pi OS)
+#   cargo build --release --target armv7-unknown-linux-musleabihf  (32-bit Raspberry Pi OS)
+# Windows (needs mingw-w64):
+#   cargo build --release --target x86_64-pc-windows-gnu
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.armv7-unknown-linux-musleabihf]
+linker = "rust-lld"
+rustflags = ["-C", "target-feature=+crt-static"]
