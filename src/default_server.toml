@@ -1,0 +1,170 @@
+# PI_OPCUA server configuration
+#
+# The server acts as a simulated PLC: every tag below becomes an OPC UA
+# variable with the NodeId  ns=<index of namespace_uri>;s=<Folder>.<Tag>
+# placed under  Objects / <plc_name> / <Folder>.
+
+plc_name      = "PI_PLC"
+host          = "0.0.0.0"          # listen on every interface
+port          = 4840               # standard OPC UA port
+endpoint_path = "/"
+namespace_uri = "urn:rhubarbpi:pi_opcua:plc"
+cycle_ms      = 100                # simulation cycle
+
+[security]
+allow_none         = true          # SecurityPolicy None
+allow_sign         = true          # Basic256Sha256 / Aes256Sha256RsaPss, Sign
+allow_sign_encrypt = true          # Basic256Sha256 / Aes256Sha256RsaPss, SignAndEncrypt
+anonymous          = true
+trust_client_certs = true          # accept any client certificate (testing)
+pki_dir            = "pki-server"
+
+[[security.user]]
+name     = "operator"
+password = "plc123"
+
+# Types: Bool Byte Word DWord LWord SInt Int DInt LInt USInt UInt UDInt ULInt
+#        Real LReal String
+# sim kinds: counter, toggle, sine, ramp, square, mirror, clock
+# Simulated tags are read-only unless  writable = true.
+
+[[folder]]
+name = "Simulation"
+
+  [[folder.tag]]
+  name = "Heartbeat"
+  type = "Bool"
+  sim  = { kind = "toggle", period_ms = 1000 }
+  description = "Flips every 500 ms"
+
+  [[folder.tag]]
+  name = "Counter"
+  type = "DInt"
+  sim  = { kind = "counter", step = 1 }
+  description = "+1 every cycle"
+
+  [[folder.tag]]
+  name = "Sine"
+  type = "Real"
+  sim  = { kind = "sine", period_ms = 10000, amplitude = 100.0 }
+
+  [[folder.tag]]
+  name = "Ramp"
+  type = "Int"
+  sim  = { kind = "ramp", period_ms = 20000, min = 0, max = 27648 }
+  description = "0..27648 like a Siemens analog input"
+
+  [[folder.tag]]
+  name = "Square"
+  type = "Real"
+  sim  = { kind = "square", period_ms = 4000, low = 4.0, high = 20.0 }
+
+  [[folder.tag]]
+  name = "Clock"
+  type = "String"
+  sim  = { kind = "clock" }
+
+[[folder]]
+name = "Commands"
+
+  [[folder.tag]]
+  name = "Motor_Start"
+  type = "Bool"
+  initial = "FALSE"
+  description = "Write TRUE to start the motor"
+
+  [[folder.tag]]
+  name = "Speed_Setpoint"
+  type = "Real"
+  initial = "50.0"
+
+  [[folder.tag]]
+  name = "Mode"
+  type = "Int"
+  initial = "1"
+
+  [[folder.tag]]
+  name = "Message"
+  type = "String"
+  initial = "Hello PLC"
+
+[[folder]]
+name = "Status"
+
+  [[folder.tag]]
+  name = "Motor_Running"
+  type = "Bool"
+  sim  = { kind = "mirror", source = "Commands.Motor_Start", delay_ms = 500 }
+  description = "Follows Commands.Motor_Start after 500 ms"
+
+  [[folder.tag]]
+  name = "Speed_Actual"
+  type = "Real"
+  sim  = { kind = "mirror", source = "Commands.Speed_Setpoint", delay_ms = 1000 }
+
+  [[folder.tag]]
+  name = "Mode_Echo"
+  type = "Int"
+  sim  = { kind = "mirror", source = "Commands.Mode" }
+
+# One writable tag of every type, for read/write tests.
+[[folder]]
+name = "Types"
+
+  [[folder.tag]]
+  name = "T_Bool"
+  type = "Bool"
+  [[folder.tag]]
+  name = "T_Byte"
+  type = "Byte"
+  initial = "16#A5"
+  [[folder.tag]]
+  name = "T_Word"
+  type = "Word"
+  initial = "16#1234"
+  [[folder.tag]]
+  name = "T_DWord"
+  type = "DWord"
+  initial = "16#DEADBEEF"
+  [[folder.tag]]
+  name = "T_LWord"
+  type = "LWord"
+  [[folder.tag]]
+  name = "T_SInt"
+  type = "SInt"
+  initial = "-12"
+  [[folder.tag]]
+  name = "T_Int"
+  type = "Int"
+  initial = "-1234"
+  [[folder.tag]]
+  name = "T_DInt"
+  type = "DInt"
+  initial = "123456"
+  [[folder.tag]]
+  name = "T_LInt"
+  type = "LInt"
+  [[folder.tag]]
+  name = "T_USInt"
+  type = "USInt"
+  [[folder.tag]]
+  name = "T_UInt"
+  type = "UInt"
+  [[folder.tag]]
+  name = "T_UDInt"
+  type = "UDInt"
+  [[folder.tag]]
+  name = "T_ULInt"
+  type = "ULInt"
+  [[folder.tag]]
+  name = "T_Real"
+  type = "Real"
+  initial = "3.14"
+  [[folder.tag]]
+  name = "T_LReal"
+  type = "LReal"
+  initial = "2.718281828"
+  [[folder.tag]]
+  name = "T_String"
+  type = "String"
+  initial = "abc"
