@@ -959,6 +959,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "if-addrs"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66e27d2dfde140aa27f47efd755d684f7149e8144084b1ccca0c09870b1fca05"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1153,13 +1163,14 @@ checksum = "3637c05577168127568a64e9dc5a6887da720efef07b3d9472d45f63ab191166"
 
 [[package]]
 name = "pi_opcua"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-opcua",
  "chrono",
  "clap",
  "env_logger",
+ "if-addrs",
  "log",
  "serde",
  "tokio",

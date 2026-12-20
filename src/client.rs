@@ -123,6 +123,10 @@ fn client_builder(opts: &ConnectOptions) -> ClientBuilder {
         .pki_dir(opts.pki_dir.clone())
         .create_sample_keypair(true)
         .trust_server_certs(opts.trust_server)
+        // In trust-any test mode also skip the host name / application URI /
+        // validity date checks: PLCs often have certificates that do not
+        // list the address used to reach them. --strict-certs checks all.
+        .verify_server_certs(!opts.trust_server)
         .session_retry_limit(0)
         .request_timeout(opts.timeout)
 }
@@ -147,6 +151,18 @@ pub fn policy_name(uri: &str) -> &str {
     uri.rsplit('#').next().unwrap_or(uri)
 }
 
+/// Policy names compared without case and `_`/`-`, so `Aes128Sha256RsaOaep`
+/// matches the URI name `Aes128_Sha256_RsaOaep`.
+fn same_policy(a: &str, b: &str) -> bool {
+    let norm = |s: &str| -> String {
+        s.chars()
+            .filter(|c| *c != '_' && *c != '-')
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    norm(a) == norm(b)
+}
+
 /// Pick the endpoint to use from what the server offers.
 pub fn choose_endpoint(
     endpoints: &[EndpointDescription],
@@ -162,7 +178,7 @@ pub fn choose_endpoint(
         .iter()
         .filter(|e| e.security_mode == want_mode)
         .filter(|e| match &opts.policy {
-            Some(p) => policy_name(e.security_policy_uri.as_ref()).eq_ignore_ascii_case(p),
+            Some(p) => same_policy(policy_name(e.security_policy_uri.as_ref()), p),
             None => true,
         })
         .filter(|e| {
@@ -213,14 +229,23 @@ pub fn choose_endpoint(
 }
 
 /// A short tip for common connection failures.
-fn hint(reason: &str) -> &'static str {
-    if reason.contains("IdentityToken") || reason.contains("UserAccessDenied") {
-        " (wrong user name or password, or the login type is not allowed)"
+fn hint(reason: &str, opts: &ConnectOptions) -> String {
+    let pki = opts.pki_dir.display();
+    if reason.contains("HostNameInvalid") {
+        " (the server certificate does not list the host in the URL; connect \
+         with a host name it lists, or leave out --strict-certs)"
+            .into()
+    } else if reason.contains("IdentityToken") || reason.contains("UserAccessDenied") {
+        " (wrong user name or password, or the login type is not allowed)".into()
     } else if reason.contains("Certificate") || reason.contains("SecurityChecks") {
-        " (the server may not trust this client's certificate yet: accept it in \
-         the PLC / server, e.g. move it from rejected to trusted)"
+        format!(
+            " (a certificate was not trusted. If this client rejected the \
+             server's, it is in {pki}/rejected: move it to \
+             {pki}/trusted. If the server/PLC rejected this client's, \
+             trust {pki}/own/cert.der there. -v shows which.)"
+        )
     } else {
-        ""
+        String::new()
     }
 }
 
@@ -263,8 +288,8 @@ impl Connection {
         let connected = tokio::select! {
             ok = session.wait_for_connection() => ok,
             status = &mut event_loop => {
-                let status = status.unwrap_or(StatusCode::BadUnexpectedError);
-                bail!("connection failed: {status}");
+                let status = status.unwrap_or(StatusCode::BadUnexpectedError).to_string();
+                bail!("connection failed: {status}{}", hint(&status, opts));
             }
             _ = tokio::time::sleep(opts.timeout) => {
                 event_loop.abort();
@@ -282,7 +307,7 @@ impl Connection {
                     "no reason given".into()
                 }
             };
-            bail!("connection failed: {reason}{}", hint(&reason));
+            bail!("connection failed: {reason}{}", hint(&reason, opts));
         }
         Ok(Connection {
             session,
@@ -593,6 +618,13 @@ mod tests {
             parse_node_id("ns=3;s=\"DB1\".\"Speed\"", 2).unwrap(),
             NodeId::new(3, "\"DB1\".\"Speed\"")
         );
+    }
+
+    #[test]
+    fn policy_names_match_loosely() {
+        assert!(same_policy("Aes128_Sha256_RsaOaep", "aes128sha256rsaoaep"));
+        assert!(same_policy("Basic256Sha256", "basic256sha256"));
+        assert!(!same_policy("Basic256", "Basic256Sha256"));
     }
 
     #[test]

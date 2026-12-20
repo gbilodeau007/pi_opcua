@@ -18,6 +18,9 @@ allow_sign_encrypt = true          # Basic256Sha256 / Aes256Sha256RsaPss, SignAn
 anonymous          = true
 trust_client_certs = true          # accept any client certificate (testing)
 pki_dir            = "pki-server"
+# The certificate always lists this machine's name and all its IP addresses
+# (it is re-created when they change). Add other names clients use here:
+cert_hostnames     = []            # e.g. ["plc1.example.com", "203.0.113.7"]
 
 [[security.user]]
 name     = "operator"

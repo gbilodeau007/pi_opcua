@@ -75,7 +75,9 @@ struct ConnArgs {
     #[arg(long, global = true, default_value = "pki-client")]
     pki_dir: std::path::PathBuf,
 
-    /// Only trust server certificates in <pki-dir>/trusted (default: trust any).
+    /// Full certificate checks: only trust server certificates in
+    /// <pki-dir>/trusted and check host name, URI and dates (default: trust
+    /// any server certificate, skip those checks).
     #[arg(long, global = true)]
     strict_certs: bool,
 

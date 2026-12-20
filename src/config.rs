@@ -59,14 +59,19 @@ pub struct SecurityConfig {
     #[serde(default = "yes")]
     pub anonymous: bool,
     /// Accept every client certificate (handy for testing). When false, put
-    /// trusted client certificates in `<pki_dir>/trusted/certs`; rejected ones
-    /// land in `<pki_dir>/rejected/certs`.
+    /// trusted client certificates in `<pki_dir>/trusted`; rejected ones
+    /// land in `<pki_dir>/rejected`.
     #[serde(default = "yes")]
     pub trust_client_certs: bool,
     /// Folder for the server certificate and the trust lists. A self-signed
     /// certificate is created there on first start.
     #[serde(default = "default_pki")]
     pub pki_dir: String,
+    /// Extra host names or addresses to put in the server certificate, e.g. a
+    /// DNS name or a NAT/public address clients use. The machine's own name
+    /// and all its IP addresses are always included.
+    #[serde(default)]
+    pub cert_hostnames: Vec<String>,
     /// User name / password logins.
     #[serde(default, rename = "user")]
     pub users: Vec<UserConfig>,
@@ -81,6 +86,7 @@ impl Default for SecurityConfig {
             anonymous: true,
             trust_client_certs: true,
             pki_dir: default_pki(),
+            cert_hostnames: Vec::new(),
             users: Vec::new(),
         }
     }

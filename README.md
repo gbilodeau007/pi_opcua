@@ -12,18 +12,18 @@ Ready-built programs are on the [releases page](https://github.com/gbilodeau007/
 
 | File | For |
 |---|---|
-| `pi_opcua-v0.1.0-linux-x86_64.tar.gz` | Linux PC, 64-bit (static, any distribution) |
-| `pi_opcua-v0.1.0-raspberrypi-aarch64.tar.gz` | Raspberry Pi with 64-bit Raspberry Pi OS (Pi 3/4/5) |
-| `pi_opcua-v0.1.0-raspberrypi-armv7.tar.gz` | Raspberry Pi with 32-bit Raspberry Pi OS |
-| `pi_opcua-v0.1.0-windows-x86_64.zip` | Windows 10/11, 64-bit |
+| `pi_opcua-v0.1.1-linux-x86_64.tar.gz` | Linux PC, 64-bit (static, any distribution) |
+| `pi_opcua-v0.1.1-raspberrypi-aarch64.tar.gz` | Raspberry Pi with 64-bit Raspberry Pi OS (Pi 3/4/5) |
+| `pi_opcua-v0.1.1-raspberrypi-armv7.tar.gz` | Raspberry Pi with 32-bit Raspberry Pi OS |
+| `pi_opcua-v0.1.1-windows-x86_64.zip` | Windows 10/11, 64-bit |
 
 Each archive holds `pi_opcua_server`, `pi_opcua_client`, an example
 `pi_opcua_server.toml`, this README and the license. Unpack it and run the
 programs from a terminal; there is nothing to install. On Linux / Raspberry Pi:
 
 ```bash
-tar xzf pi_opcua-v0.1.0-raspberrypi-aarch64.tar.gz
-cd pi_opcua-v0.1.0-raspberrypi-aarch64
+tar xzf pi_opcua-v0.1.1-raspberrypi-aarch64.tar.gz
+cd pi_opcua-v0.1.1-raspberrypi-aarch64
 ./pi_opcua_server -c pi_opcua_server.toml
 ```
 
@@ -72,10 +72,13 @@ On start it prints the endpoint URL, the namespace index and every tag's NodeId.
 - **Security**: endpoints None, Sign and SignAndEncrypt with Basic256Sha256,
   Aes128Sha256RsaOaep and Aes256Sha256RsaPss. Anonymous login and user/password
   logins (`[[security.user]]`, demo: `operator` / `plc123`). A self-signed
-  certificate is created in `pki-server/` on first start. By default any client
+  certificate is created in `pki-server/` on first start. It lists the
+  machine's name and all its IP addresses, and is re-created when they change
+  (add other names with `cert_hostnames`), so clients that check host names
+  accept it when connecting by IP. By default any client
   certificate is accepted (`trust_client_certs = true`); set it to `false` and
-  move certificates from `pki-server/rejected/certs` to
-  `pki-server/trusted/certs` to control who may connect.
+  move certificates from `pki-server/rejected/` to
+  `pki-server/trusted/` to control who may connect.
 
 See [src/default_server.toml](src/default_server.toml) for the full,
 commented configuration.
@@ -105,7 +108,7 @@ Options valid for every command:
 | `--policy` | e.g. `Basic256Sha256` (default: the strongest the server offers) |
 | `--user`, `--password` | User login (or `PI_OPCUA_PASSWORD`; asked for if missing) |
 | `--ns` | Namespace for short ids like `Folder.Tag` (default 2) |
-| `--strict-certs` | Only trust server certificates in `pki-client/trusted/certs` |
+| `--strict-certs` | Full certificate checks: only trust server certificates in `pki-client/trusted/`, and check host name, application URI and dates. Default: trust any server certificate and skip those checks (PLC certificates often do not list the IP you use) |
 | `--timeout-ms` | Connect and request timeout (default 5000) |
 | `-v` | More logging |
 

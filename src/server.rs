@@ -136,6 +136,7 @@ impl PlcServer {
             }
         }
 
+        ensure_certificate(&cfg, &app_uri)?;
         let (server, handle) = builder.build().map_err(|e| anyhow!("server config: {e}"))?;
         let manager = handle
             .node_managers()
@@ -177,6 +178,99 @@ impl PlcServer {
             .await
             .map_err(|e| anyhow!("server stopped: {e}"))
     }
+}
+
+/// Host names and addresses the server certificate must list: the machine's
+/// name, every interface address and the configured extras. Clients check
+/// that the host in the URL they use appears here (BadCertificateHostNameInvalid
+/// otherwise).
+pub fn certificate_addresses(cfg: &ServerConfig) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |s: String| {
+        if !s.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(&s)) {
+            out.push(s);
+        }
+    };
+    add(advertised_host("0.0.0.0"));
+    add("localhost".into());
+    if let Ok(ifaces) = if_addrs::get_if_addrs() {
+        for i in ifaces {
+            let ip = i.ip();
+            // IPv6 link-local addresses need a zone and are never used in URLs.
+            if let std::net::IpAddr::V6(v6) = ip {
+                if (v6.segments()[0] & 0xffc0) == 0xfe80 {
+                    continue;
+                }
+            }
+            add(ip.to_string());
+        }
+    }
+    for h in &cfg.security.cert_hostnames {
+        add(h.trim().to_string());
+    }
+    out
+}
+
+/// Create the server certificate, or re-create it when it does not list all
+/// current addresses (new IP from DHCP, new host name, new cert_hostnames).
+fn ensure_certificate(cfg: &ServerConfig, app_uri: &str) -> anyhow::Result<()> {
+    use opcua::crypto::{ApplicationCertificateKind, CertificateStore, X509Data, X509};
+    use opcua::types::ApplicationDescription;
+
+    let pki = PathBuf::from(&cfg.security.pki_dir);
+    let cert_path = pki.join("own/cert.der");
+    let key_path = pki.join("private/private.pem");
+    let wanted = certificate_addresses(cfg);
+
+    if cert_path.exists() && key_path.exists() {
+        let cert = std::fs::read(&cert_path)
+            .ok()
+            .and_then(|der| X509::from_der(&der).ok());
+        if let Some(cert) = cert {
+            let missing: Vec<&String> = wanted
+                .iter()
+                .filter(|h| cert.is_hostname_valid(h).is_err())
+                .collect();
+            let uri_ok = cert.is_application_uri_valid(app_uri).is_ok();
+            if missing.is_empty() && uri_ok {
+                return Ok(());
+            }
+            warn!(
+                "server certificate re-created (missing: {}{}); clients that \
+                 trusted the old one must trust the new one",
+                missing
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                if uri_ok { "" } else { ", application URI" }
+            );
+        }
+    }
+
+    let desc = ApplicationDescription {
+        application_uri: app_uri.into(),
+        application_name: LocalizedText::new("", &format!("PI_OPCUA {}", cfg.plc_name)),
+        ..Default::default()
+    };
+    let mut data = X509Data::from((desc, Some(wanted.clone())));
+    data.key_size = 2048;
+    data.certificate_duration_days = 5 * 365;
+    CertificateStore::create_certificate_and_key(
+        ApplicationCertificateKind::RSA,
+        &data,
+        true,
+        &cert_path,
+        &key_path,
+    )
+    .map_err(|e| {
+        anyhow!(
+            "cannot create the server certificate in {}: {e}",
+            pki.display()
+        )
+    })?;
+    info!("server certificate for: {}", wanted.join(", "));
+    Ok(())
 }
 
 /// `0.0.0.0` cannot be connected to; advertise the machine's name instead.
