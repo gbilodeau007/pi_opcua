@@ -77,6 +77,13 @@ pub struct SecurityConfig {
     pub users: Vec<UserConfig>,
 }
 
+impl Default for ServerConfig {
+    /// Every setting at its default, with no tags.
+    fn default() -> Self {
+        toml::from_str("").expect("every setting has a default")
+    }
+}
+
 impl Default for SecurityConfig {
     fn default() -> Self {
         SecurityConfig {
@@ -219,7 +226,13 @@ impl ServerConfig {
         for folder in &self.folders {
             check_name(&folder.name)?;
             for tag in &folder.tags {
-                check_name(&tag.name)?;
+                // Tag names may contain dots ("Data.Level"); folder names not.
+                if tag.name.trim().is_empty() || tag.name.contains('/') {
+                    anyhow::bail!(
+                        "'{}' is not a valid tag name (no empty names or '/')",
+                        tag.name
+                    );
+                }
                 let path = format!("{}.{}", folder.name, tag.name);
                 if !seen.insert(path.clone()) {
                     anyhow::bail!("tag {path} is defined twice");

@@ -340,14 +340,40 @@ async fn write_cmd(
     if !status.is_good() {
         bail!("write {name} := {} refused: {status}", format_variant(&v));
     }
-    let back = conn.read_values(std::slice::from_ref(id)).await?;
+    let (back, ms) = read_back(conn, id, &v).await?;
     println!(
-        "{name} := {}  -> Good, read back {}",
+        "{name} := {}  -> Good, read back {}{}",
         format_variant(&v),
-        ShowValue(&back[0])
+        ShowValue(&back),
+        if ms > 0 && back.value.as_ref() == Some(&v) {
+            format!(" (after {ms} ms)")
+        } else {
+            String::new()
+        }
     );
     Ok(())
 }
+
+/// Reads a value just written. A PLC may take a write at its next scan, so the
+/// value is read again for up to [`READ_BACK_WAIT`] until it shows. Gives the last
+/// value read and the time spent, in ms.
+async fn read_back(
+    conn: &Connection,
+    id: &NodeId,
+    want: &Variant,
+) -> anyhow::Result<(opcua::types::DataValue, u128)> {
+    let start = std::time::Instant::now();
+    loop {
+        let back = conn.read_values(std::slice::from_ref(id)).await?.remove(0);
+        if back.value.as_ref() == Some(want) || start.elapsed() >= READ_BACK_WAIT {
+            return Ok((back, start.elapsed().as_millis()));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// How long a written value may take to show (the PLC's next scan).
+const READ_BACK_WAIT: std::time::Duration = std::time::Duration::from_millis(1000);
 
 // ------------------------------------------------------------------ browse
 
@@ -866,8 +892,8 @@ async fn write_check(conn: &Connection, r: &mut Report, path: &str, info: &Varia
     let id = &info.node_id;
     match conn.write_values(&[(id.clone(), new.clone())]).await {
         Ok(st) if st[0].is_good() => {
-            let back = conn.read_values(std::slice::from_ref(id)).await;
-            let back_v = back.ok().and_then(|b| b[0].value.clone());
+            let back = read_back(conn, id, &new).await;
+            let back_v = back.ok().and_then(|(b, _)| b.value);
             r.check(
                 back_v.as_ref() == Some(&new),
                 format!(

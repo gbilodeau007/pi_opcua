@@ -166,6 +166,20 @@ impl PlcServer {
         )
     }
 
+    /// The node manager holding the tags.
+    pub fn manager(&self) -> NodeManager {
+        self.manager.clone()
+    }
+
+    /// Run without the simulation: the values come from the program using
+    /// [`crate::provider::TagServer`].
+    pub async fn run_provided(self) -> anyhow::Result<()> {
+        self.server
+            .run()
+            .await
+            .map_err(|e| anyhow!("server stopped: {e}"))
+    }
+
     /// Run until the handle is cancelled (Ctrl+C in the binary).
     pub async fn run(self) -> anyhow::Result<()> {
         let sim = Simulator::new(&self.cfg, self.ns, self.manager.clone(), &self.handle);
@@ -274,7 +288,7 @@ fn ensure_certificate(cfg: &ServerConfig, app_uri: &str) -> anyhow::Result<()> {
 }
 
 /// `0.0.0.0` cannot be connected to; advertise the machine's name instead.
-fn advertised_host(host: &str) -> String {
+pub fn advertised_host(host: &str) -> String {
     if host == "0.0.0.0" || host == "::" {
         std::fs::read_to_string("/etc/hostname")
             .ok()

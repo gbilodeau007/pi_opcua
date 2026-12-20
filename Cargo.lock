@@ -1163,7 +1163,7 @@ checksum = "3637c05577168127568a64e9dc5a6887da720efef07b3d9472d45f63ab191166"
 
 [[package]]
 name = "pi_opcua"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-opcua",

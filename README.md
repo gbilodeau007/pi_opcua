@@ -12,18 +12,18 @@ Ready-built programs are on the [releases page](https://github.com/gbilodeau007/
 
 | File | For |
 |---|---|
-| `pi_opcua-v0.1.1-linux-x86_64.tar.gz` | Linux PC, 64-bit (static, any distribution) |
-| `pi_opcua-v0.1.1-raspberrypi-aarch64.tar.gz` | Raspberry Pi with 64-bit Raspberry Pi OS (Pi 3/4/5) |
-| `pi_opcua-v0.1.1-raspberrypi-armv7.tar.gz` | Raspberry Pi with 32-bit Raspberry Pi OS |
-| `pi_opcua-v0.1.1-windows-x86_64.zip` | Windows 10/11, 64-bit |
+| `pi_opcua-v0.2.0-linux-x86_64.tar.gz` | Linux PC, 64-bit (static, any distribution) |
+| `pi_opcua-v0.2.0-raspberrypi-aarch64.tar.gz` | Raspberry Pi with 64-bit Raspberry Pi OS (Pi 3/4/5) |
+| `pi_opcua-v0.2.0-raspberrypi-armv7.tar.gz` | Raspberry Pi with 32-bit Raspberry Pi OS |
+| `pi_opcua-v0.2.0-windows-x86_64.zip` | Windows 10/11, 64-bit |
 
 Each archive holds `pi_opcua_server`, `pi_opcua_client`, an example
 `pi_opcua_server.toml`, this README and the license. Unpack it and run the
 programs from a terminal; there is nothing to install. On Linux / Raspberry Pi:
 
 ```bash
-tar xzf pi_opcua-v0.1.1-raspberrypi-aarch64.tar.gz
-cd pi_opcua-v0.1.1-raspberrypi-aarch64
+tar xzf pi_opcua-v0.2.0-raspberrypi-aarch64.tar.gz
+cd pi_opcua-v0.2.0-raspberrypi-aarch64
 ./pi_opcua_server -c pi_opcua_server.toml
 ```
 
@@ -132,7 +132,8 @@ another host name in its endpoints (common with PLCs behind NAT or with
 4. Latency: N single reads (min / avg / p95 / max).
 5. Subscribe to up to 200 variables and count notifications.
 6. With `--write`: for each writable variable, write a changed value, read it
-   back, and restore the original. **Do not use `--write` on a PLC that runs a machine.**
+   back (for up to 1 s, since a PLC may take a write at its next scan), and
+   restore the original. **Do not use `--write` on a PLC that runs a machine.**
 
 The exit code is 0 when everything passed, 1 otherwise, so it can be used in scripts.
 
@@ -156,6 +157,11 @@ RhubarbPi Studio and other tools:
 - `pi_opcua::plc_types::PlcType`: PLC types, OPC UA mapping, literal parsing.
 - `pi_opcua::config::ServerConfig`: the server's TOML configuration.
 - `pi_opcua::server::PlcServer`: build and run the server.
+- `pi_opcua::provider::TagServer`: the server showing a real program's tags
+  instead of simulated ones. The program publishes its values with
+  `set_values` and takes the values clients wrote with `take_writes`, between
+  two of its cycles; `set_accepting(false)` refuses writes (BadOutOfService),
+  e.g. while the PLC is in STOP. RhubarbPi Studio's `TPO_OPCUA` runs on it.
 - `pi_opcua::client::Connection`: connect, browse, read, write.
 
 ## License
