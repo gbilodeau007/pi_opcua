@@ -1,15 +1,22 @@
 #!/bin/bash
-# Tries the Linux server with the Raspberry Pi client, and the Raspberry Pi server with the Linux
-# client:
-#   sudo bash pi-and-linux.sh PI-CARD-FOLDER LINUX-CARD-FOLDER arm64|armhf
-# The folders come from pi-card.sh and linux-card.sh, and the last one is what the Raspberry Pi's
-# system must be. Both are whole virtual computers with addresses of their own, joined by a virtual
-# network switch on this computer. The Raspberry Pi's processor is emulated and slow, and it isn't
-# a real Pi: no Pi hardware, Debian's kernel. The Linux PC needs KVM.
+# Tries the server of one system with the client of another, and the reverse:
+#   sudo bash two-systems.sh CARD-FOLDER SYSTEM CARD-FOLDER SYSTEM
+# The folders come from pi-card.sh (SYSTEM arm64 or armhf) and linux-card.sh (amd64). First the
+# server of the second one runs with the client of the first one. Both are whole virtual computers
+# with addresses of their own, joined by a virtual network switch on this computer. A Raspberry Pi's
+# processor is emulated and slow, and it isn't a real Pi: no Pi hardware, Debian's kernel. The Linux
+# PC needs KVM.
 set -eu
-declare -A card=([pi]=$(realpath "$1") [linux]=$(realpath "$2")) system=([pi]=$3 [linux]=amd64)
-declare -A ip=([pi]=10.77.0.21 [linux]=10.77.0.22) mac=([pi]=52:54:00:77:00:21 [linux]=52:54:00:77:00:22)
-declare -A name=([pi]="Raspberry Pi" [linux]="Linux PC") pid=()
+declare -A card=([a]=$(realpath "$1") [b]=$(realpath "$3")) system=([a]=$2 [b]=$4) name=() pid=()
+declare -A ip=([a]=10.77.0.21 [b]=10.77.0.22) mac=([a]=52:54:00:77:00:21 [b]=52:54:00:77:00:22)
+for c in a b; do
+    case ${system[$c]} in
+        arm64) name[$c]="64-bit Raspberry Pi" ;;
+        armhf) name[$c]="32-bit Raspberry Pi" ;;
+        amd64) name[$c]="Linux PC" ;;
+        *) echo "Unknown system ${system[$c]}"; exit 1 ;;
+    esac
+done
 work=$(mktemp -d)
 cd "$work"
 dhcp=""
@@ -21,7 +28,7 @@ pass() { echo "PASS $*"; }
 fail() {
     echo "::error::$*"
     for f in out monitor.log poll.log; do [ ! -e $f ] || { echo "--- $f"; tail -30 $f; }; done
-    for c in pi linux; do echo "--- ${name[$c]}"; tail -30 "$c.console" | tr -d '\r' || true; done
+    for c in a b; do echo "--- ${name[$c]}"; tail -30 "$c.console" | tr -d '\r' || true; done
     exit 1
 }
 finish() {
@@ -37,9 +44,9 @@ on() { # on COMPUTER COMMAND
         -o ConnectTimeout=20 "root@${ip[$1]}" "$2" < /dev/null
 }
 power_on() { # power_on COMPUTER
-    if [ "$1" = pi ]; then
+    if [ "${system[$1]}" != amd64 ]; then
         set -- "$1" qemu-system-aarch64 -M virt -cpu cortex-a72 -accel tcg,thread=multi -smp 3 \
-            -kernel "${card[pi]}/kernel" -initrd "${card[pi]}/initrd" \
+            -kernel "${card[$1]}/kernel" -initrd "${card[$1]}/initrd" \
             -append "root=/dev/vda2 rw rootwait net.ifnames=0 console=ttyAMA0"
     else
         set -- "$1" qemu-system-x86_64 -M q35 -cpu host -accel kvm -smp 1
@@ -90,7 +97,7 @@ both_carry_on() { # both_carry_on AFTER-WHAT SECONDS-TO-WAIT-AT-MOST
 }
 client() { on $C "cd /root && /opt/opcua/pi_opcua_client -u $url --timeout-ms $patience $*"; }
 
-# together SERVER CLIENT SECONDS: the whole test; SECONDS is enough for the server to start
+# together SERVER CLIENT: the whole test
 together() {
     S=$1 C=$2 url=opc.tcp://${ip[$1]}:4840/
     step "${name[$S]} server, ${name[$C]} client"
@@ -129,12 +136,14 @@ together() {
     both_carry_on "a pulled cable" 200
 
     step "Power failure at the ${name[$S]}"
-    two_clients "$3"
+    # Enough for the server to start
+    if [ "${system[$S]}" = amd64 ]; then seconds=120; else seconds=420; fi
+    two_clients $seconds
     kill -KILL "${pid[$S]}"; wait "${pid[$S]}" 2>/dev/null || true
     sleep 3
     power_on $S
     wait_for $S
-    both_carry_on "a power failure" "$(($3 + 60))"
+    both_carry_on "a power failure" $((seconds + 60))
 }
 
 step "Start both computers"
@@ -144,19 +153,19 @@ ip link set opcua0 up
 # Docker's firewall also filters bridges
 iptables -I FORWARD -i opcua0 -o opcua0 -j ACCEPT
 dnsmasq --keep-in-foreground --conf-file=/dev/null --port=0 --interface=opcua0 --bind-interfaces --leasefile-ro \
-    --dhcp-range=10.77.0.0,static --dhcp-host="${mac[pi]},${ip[pi]}" --dhcp-host="${mac[linux]},${ip[linux]}" 2> dhcp.log &
+    --dhcp-range=10.77.0.0,static --dhcp-host="${mac[a]},${ip[a]}" --dhcp-host="${mac[b]},${ip[b]}" 2> dhcp.log &
 dhcp=$!
-for c in pi linux; do
+for c in a b; do
     install -m 600 "${card[$c]}/key" "key-$c"
     ip tuntap add "opcua-$c" mode tap
     ip link set "opcua-$c" master opcua0 up
     power_on $c
 done
-for c in linux pi; do
+for c in a b; do
     wait_for $c
     on $c '. /etc/os-release; echo "$PRETTY_NAME, $(dpkg --print-architecture), kernel $(uname -r)"' | tee out
     grep -q ", ${system[$c]}, kernel" out || fail "The ${name[$c]} has another system than ${system[$c]}"
 done
 
-together linux pi 120
-together pi linux 420
+together b a
+together a b

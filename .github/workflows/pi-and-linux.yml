@@ -1,6 +1,6 @@
 # Tries the Raspberry Pi client with the Linux server, and the Raspberry Pi server with the Linux
 # client: Raspberry Pi OS (64 and 32 bit) and Debian as whole virtual computers on one network (see
-# .github/pi-and-linux.sh). Run it from the Actions tab ("Run workflow"): with the name of a release
+# .github/two-systems.sh), and the two Raspberry Pi systems with each other. Run it from the Actions tab ("Run workflow"): with the name of a release
 # it tries the files people download, without it builds the current code first. It doesn't change
 # any release.
 name: Raspberry Pi and Linux
@@ -133,4 +133,33 @@ jobs:
           curl -fsSL --retry 3 $debian/SHA512SUMS | sha512sum -c --ignore-missing
           sudo bash .github/linux-card.sh debian-13-genericcloud-amd64.qcow2 downloads/*-linux-x86_64.tar.gz linux-card
       - name: Server and client together, both ways
-        run: sudo bash .github/pi-and-linux.sh pi-card linux-card ${{ matrix.system }}
+        run: sudo bash .github/two-systems.sh pi-card ${{ matrix.system }} linux-card amd64
+
+  two-pis:
+    needs: card
+    name: 32-bit and 64-bit Raspberry Pi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: card-32
+          path: card-32
+      - uses: actions/download-artifact@v4
+        with:
+          name: card-64
+          path: card-64
+      - name: Tools
+        timeout-minutes: 15
+        run: |
+          # The package server sometimes stops answering, and apt would wait for it without end
+          apt() { sudo timeout -k 10 200 apt-get -q -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 "$@"; }
+          for try in 1 2 3 4; do
+              apt update && apt install -y --no-install-recommends qemu-system-arm dnsmasq-base && break
+              [ $try != 4 ] || exit 1
+              sudo dpkg --configure -a
+              sleep 10
+          done
+      - name: Server and client together, both ways
+        run: sudo bash .github/two-systems.sh card-32 armhf card-64 arm64
