@@ -1,0 +1,68 @@
+# Builds the Raspberry Pi programs and tries them in the official Raspberry Pi OS images, on an
+# ARM computer at GitHub (see .github/try-pi.sh). Run it from the Actions tab ("Run workflow").
+# The downloads it tried are kept as the run's artifacts. It doesn't change any release.
+name: Raspberry Pi
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and pack
+        id: build
+        run: |
+          rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf
+          cargo build --release --locked --target aarch64-unknown-linux-musl --target armv7-unknown-linux-musleabihf
+          sh packaging/pack.sh aarch64-unknown-linux-musl raspberrypi-aarch64
+          sh packaging/pack.sh armv7-unknown-linux-musleabihf raspberrypi-armv7
+          (cd dist && sha256sum *.tar.gz)
+          echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: raspberry-pi-downloads
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  try:
+    needs: build
+    strategy:
+      # The result of one system says nothing about the others
+      fail-fast: false
+      matrix:
+        include:
+          - { system: trixie-64-bit, image: raspios_lite_arm64, arch: aarch64 }
+          - { system: bookworm-64-bit, image: raspios_oldstable_lite_arm64, arch: aarch64 }
+          - { system: trixie-32-bit, image: raspios_lite_armhf, arch: armv7 }
+          - { system: bookworm-32-bit, image: raspios_oldstable_lite_armhf, arch: armv7 }
+    name: try (${{ matrix.system }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: raspberry-pi-downloads
+          path: downloads
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q systemd-container qemu-user-static
+      - name: Raspberry Pi OS
+        run: |
+          url=$(curl -fsSIL -o /dev/null -w '%{url_effective}' https://downloads.raspberrypi.com/${{ matrix.image }}_latest)
+          echo "$url"
+          curl -fsSL --retry 3 -o "$(basename "$url")" "$url"
+          curl -fsSL --retry 3 "$url.sha256" | sha256sum -c
+          mv "$(basename "$url")" pi.img.xz
+          unxz pi.img.xz
+      - name: Server and client together
+        run: sudo bash .github/try-pi.sh pi.img downloads/*-${{ matrix.arch }}.tar.gz ${{ needs.build.outputs.version }}
