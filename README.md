@@ -12,18 +12,18 @@ Ready-built programs are on the [releases page](https://github.com/gbilodeau007/
 
 | File | For |
 |---|---|
-| `pi_opcua-v0.2.0-linux-x86_64.tar.gz` | Linux PC, 64-bit (static, any distribution) |
-| `pi_opcua-v0.2.0-raspberrypi-aarch64.tar.gz` | Raspberry Pi with 64-bit Raspberry Pi OS (Pi 3/4/5) |
-| `pi_opcua-v0.2.0-raspberrypi-armv7.tar.gz` | Raspberry Pi with 32-bit Raspberry Pi OS |
-| `pi_opcua-v0.2.0-windows-x86_64.zip` | Windows 10/11, 64-bit |
+| `pi_opcua-v0.2.1-linux-x86_64.tar.gz` | Linux PC, 64-bit (static, any distribution) |
+| `pi_opcua-v0.2.1-raspberrypi-aarch64.tar.gz` | Raspberry Pi with 64-bit Raspberry Pi OS (Pi 3/4/5) |
+| `pi_opcua-v0.2.1-raspberrypi-armv7.tar.gz` | Raspberry Pi with 32-bit Raspberry Pi OS |
+| `pi_opcua-v0.2.1-windows-x86_64.zip` | Windows 10/11, 64-bit |
 
 Each archive holds `pi_opcua_server`, `pi_opcua_client`, an example
 `pi_opcua_server.toml`, this README and the license. Unpack it and run the
 programs from a terminal; there is nothing to install. On Linux / Raspberry Pi:
 
 ```bash
-tar xzf pi_opcua-v0.2.0-raspberrypi-aarch64.tar.gz
-cd pi_opcua-v0.2.0-raspberrypi-aarch64
+tar xzf pi_opcua-v0.2.1-raspberrypi-aarch64.tar.gz
+cd pi_opcua-v0.2.1-raspberrypi-aarch64
 ./pi_opcua_server -c pi_opcua_server.toml
 ```
 

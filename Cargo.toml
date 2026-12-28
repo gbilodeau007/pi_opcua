@@ -1,6 +1,6 @@
 [package]
 name = "pi_opcua"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "OPC UA server and client for testing PLC communications (base for RhubarbPi Studio)"
 license = "MIT"
