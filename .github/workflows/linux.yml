@@ -95,9 +95,17 @@ jobs:
           name: linux-download
           path: download
       - name: Tools
+        timeout-minutes: 15
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils "linux-modules-extra-$(uname -r)"
+          # The package server sometimes stops answering, and apt would wait for it without end
+          apt() { sudo timeout -k 10 200 apt-get -q -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 "$@"; }
+          for try in 1 2 3 4; do
+              apt update && apt install -y --no-install-recommends \
+                  qemu-system-x86 qemu-utils cloud-image-utils "linux-modules-extra-$(uname -r)" && break
+              [ $try != 4 ] || exit 1
+              sudo dpkg --configure -a
+              sleep 10
+          done
           ls -l /dev/kvm
       - name: Debian for the server, Ubuntu for the client
         run: |
