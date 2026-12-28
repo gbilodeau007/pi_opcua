@@ -2,12 +2,31 @@
 # Makes the card for a virtual Raspberry Pi whose OPC UA server starts by itself, on an ARM
 # computer with Linux:
 #   sudo bash pi-card.sh IMAGE DOWNLOAD.tar.gz FOLDER
-# IMAGE is a 64-bit Raspberry Pi OS image; it is changed. FOLDER gets card.qcow2, kernel and
-# initrd. The virtual computer can't start the Pi's own kernel, so it gets Debian's.
+# IMAGE is a Raspberry Pi OS image, 64 or 32 bit; it is changed. FOLDER gets card.qcow2, kernel
+# and initrd. The virtual computer can't start the Pi's own kernel, so it gets Debian's, always
+# with 64 bit: that is also how 32-bit Raspberry Pi OS starts on a Pi 4.
 set -eu
 img=$1 download=$2 folder=$3
 root=/mnt/pi
 mkdir -p "$root" "$folder"
+
+kernel=$(mktemp -d)
+docker run --rm -v "$kernel:/out" debian:13 sh -euc '
+    export DEBIAN_FRONTEND=noninteractive
+    apt="apt-get -q -o Acquire::Retries=3 -o Acquire::http::Timeout=15"
+    $apt update
+    $apt install -y --no-install-recommends initramfs-tools busybox zstd
+    echo MODULES=most > /etc/initramfs-tools/conf.d/try
+    $apt install -y --no-install-recommends linux-image-arm64
+    version=$(ls /lib/modules)
+    [ -s "/boot/initrd.img-$version" ] || update-initramfs -c -k "$version"
+    cp "/boot/vmlinuz-$version" /out/kernel
+    cp "/boot/initrd.img-$version" /out/initrd
+    mkdir /out/modules
+    cp -a "/lib/modules/$version" /out/modules/' > "$kernel/log" 2>&1 ||
+    { tail -30 "$kernel/log"; echo "::error::No kernel for the virtual computer"; exit 1; }
+cp "$kernel/kernel" "$kernel/initrd" "$folder/"
+
 truncate -s +2G "$img"
 echo ', +' | sfdisk -q -N 2 "$img"
 loop=$(losetup --show -P -f "$img")
@@ -40,18 +59,7 @@ ln -sf /etc/systemd/system/opcua.service "$root/etc/systemd/system/multi-user.ta
 # The log goes to the serial port, and from there to the test
 printf '[Journal]\nForwardToConsole=yes\nTTYPath=/dev/ttyAMA0\n' > "$root/etc/systemd/journald.conf.d/99-try.conf"
 
-mkdir -p "$root/etc/initramfs-tools/conf.d"
-echo 'MODULES=most' > "$root/etc/initramfs-tools/conf.d/try"
-systemd-nspawn -q -D "$root" --resolv-conf=replace-host --pipe sh -euc '
-    export DEBIAN_FRONTEND=noninteractive
-    apt-get update -q
-    apt-get install -y -q linux-image-arm64
-    version=$(ls /boot | sed -n "s/^vmlinuz-\(.*-arm64\)$/\1/p" | sort -V | tail -n1)
-    [ -s "/boot/initrd.img-$version" ] || update-initramfs -c -k "$version"
-    cp "/boot/vmlinuz-$version" /root/kernel
-    cp "/boot/initrd.img-$version" /root/initrd
-    apt-get clean' > "$folder/kernel.log" 2>&1 || { tail -30 "$folder/kernel.log"; echo "::error::No kernel for the virtual computer"; exit 1; }
-mv "$root/root/kernel" "$root/root/initrd" "$folder/"
+cp -a "$kernel"/modules/* "$root/lib/modules/"
 fstrim "$root" || true
 umount "$root"
 losetup -d "$loop"

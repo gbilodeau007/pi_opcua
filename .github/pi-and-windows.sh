@@ -1,11 +1,12 @@
 #!/bin/bash
 # Tries the Raspberry Pi server with the Windows client, on Windows, in Git's bash:
-#   QEMU=qemu-system-aarch64.exe bash pi-and-windows.sh CARD-FOLDER CLIENT-FOLDER ADDRESS
-# CARD-FOLDER comes from pi-card.sh, ADDRESS is this computer's in the network. The Raspberry Pi
+#   QEMU=qemu-system-aarch64.exe bash pi-and-windows.sh CARD-FOLDER CLIENT-FOLDER ADDRESS arm64|armhf
+# CARD-FOLDER comes from pi-card.sh, ADDRESS is this computer's in the network, and the last one is
+# what the card's system must be (64 or 32 bit). The Raspberry Pi
 # is a whole virtual computer with an emulated ARM processor, behind QEMU's own router, which
 # passes port 4840 of this computer on to it. It isn't a real Pi: no Pi hardware, Debian's kernel.
 set -u
-card=$1 client=$(cd "$2" && pwd)/pi_opcua_client.exe url=opc.tcp://$3:4840/
+card=$1 client=$(cd "$2" && pwd)/pi_opcua_client.exe url=opc.tcp://$3:4840/ system=$4
 cd "$card"
 pi=""
 starts=0
@@ -71,7 +72,7 @@ step "Start the Raspberry Pi"
 power_on
 server_answers
 grep -aoE 'THIS IS .*' start-1.log | tr -d '\r' | head -1
-grep -aq 'THIS IS .*arm64' start-1.log || fail "The server does not run in Raspberry Pi OS"
+grep -aq "THIS IS .*, $system, kernel" start-1.log || fail "The server does not run in Raspberry Pi OS ($system)"
 [ "$(grep -c 'logins:' out)" = 7 ] || fail "Not all 7 endpoints"
 pass "7 endpoints at $url"
 
