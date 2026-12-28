@@ -1,0 +1,81 @@
+# Tries the Linux programs, server and client together, in several distributions (see
+# .github/try-programs.sh), old and new ones, as the download is for any of them. Run it from the
+# Actions tab ("Run workflow"): with the name of a release it tries the file people download,
+# without it builds the current code first, the way the releases are built. It doesn't change any
+# release. The distributions run in containers, with the kernel of GitHub's computer.
+name: Linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Release to try, e.g. v0.2.1 (empty = build the current code)
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  download:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    env:
+      RELEASE: ${{ inputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the file of the release
+        if: inputs.release != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$RELEASE" -D dist -p '*linux-x86_64.tar.gz' -p SHA256SUMS
+          cd dist
+          sha256sum -c --ignore-missing SHA256SUMS
+      - name: Build and pack
+        if: inputs.release == ''
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --release --locked --target x86_64-unknown-linux-musl
+          sh packaging/pack.sh x86_64-unknown-linux-musl linux-x86_64
+      - name: Version
+        id: version
+        run: |
+          sha256sum dist/*.tar.gz
+          echo "version=$(ls dist/*.tar.gz | sed 's/.*pi_opcua-v\(.*\)-linux.*/\1/')" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-download
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  try:
+    needs: download
+    strategy:
+      # The result of one system says nothing about the others
+      fail-fast: false
+      matrix:
+        # Alpine has another C library than the others
+        system: ["ubuntu:20.04", "ubuntu:24.04", "debian:11", "debian:13", "fedora:latest", "alpine:latest"]
+    name: try (${{ matrix.system }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-download
+          path: download
+      - name: Server and client together
+        env:
+          VERSION: ${{ needs.download.outputs.version }}
+        run: |
+          docker run --rm --init -e VERSION -v "$PWD/download:/download:ro" -v "$PWD/.github:/try:ro" ${{ matrix.system }} sh -euc '
+              sed -n "s/^PRETTY_NAME=//p" /etc/os-release
+              # Only the test needs these, not the programs
+              command -v bash > /dev/null || apk add -q bash
+              command -v tar > /dev/null || dnf install -y -q tar gzip
+              mkdir /unpacked
+              tar xzf /download/*.tar.gz -C /unpacked
+              bash /try/try-programs.sh /unpacked/pi_opcua-v*/ "$VERSION"'
