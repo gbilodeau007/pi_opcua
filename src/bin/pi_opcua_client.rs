@@ -27,8 +27,15 @@ use pi_opcua::opcua::types::{
     Variant,
 };
 use pi_opcua::plc_types::{format_variant, PlcType};
+use tokio_util::sync::CancellationToken;
 
 const DEFAULT_URL: &str = "opc.tcp://localhost:4840/";
+
+/// `monitor` and `poll`: time between two attempts to reconnect.
+const RETRY: Duration = Duration::from_secs(2);
+/// `monitor`: how often to check that the server still answers. A quiet
+/// subscription looks the same as a lost connection.
+const ALIVE_CHECK: Duration = Duration::from_secs(1);
 
 #[derive(Parser, Debug)]
 #[command(
@@ -125,7 +132,8 @@ enum Cmd {
         #[arg(short = 't', long = "type")]
         ty: Option<PlcType>,
     },
-    /// Subscribe and print changes until Ctrl+C.
+    /// Subscribe and print changes until Ctrl+C. Reconnects when the
+    /// connection is lost.
     Monitor {
         #[arg(required = true)]
         nodes: Vec<String>,
@@ -137,12 +145,14 @@ enum Cmd {
         seconds: Option<u64>,
     },
     /// Read cyclically (like an HMI without subscriptions) and print timing.
+    /// Reconnects when the connection is lost.
     Poll {
         #[arg(required = true)]
         nodes: Vec<String>,
         #[arg(short, long, default_value_t = 1000)]
         interval_ms: u64,
-        /// Number of reads (default: until Ctrl+C).
+        /// Number of reads (default: until Ctrl+C). Reads missed while the
+        /// connection is lost count too.
         #[arg(short, long)]
         count: Option<u64>,
     },
@@ -224,7 +234,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     }
 
     let t0 = Instant::now();
-    let conn = Connection::connect(&opts).await?;
+    let mut conn = Connection::connect(&opts).await?;
     log::info!(
         "connected in {} ms ({} / {:?})",
         t0.elapsed().as_millis(),
@@ -265,7 +275,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             interval_ms,
             seconds,
         } => match ids(&nodes) {
-            Ok(ids) => monitor(&conn, &ids, interval_ms, seconds.map(Duration::from_secs)).await,
+            Ok(ids) => {
+                let stop_after = seconds.map(Duration::from_secs);
+                monitor(&mut conn, &opts, &ids, interval_ms, stop_after).await
+            }
             Err(e) => Err(e),
         },
         Cmd::Poll {
@@ -273,7 +286,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             interval_ms,
             count,
         } => match ids(&nodes) {
-            Ok(ids) => poll(&conn, &nodes, &ids, interval_ms, count).await,
+            Ok(ids) => poll(&mut conn, &opts, &nodes, &ids, interval_ms, count).await,
             Err(e) => Err(e),
         },
         Cmd::Test {
@@ -508,27 +521,164 @@ async fn collect_variables(
 
 // ------------------------------------------------------------ monitor / poll
 
+fn now() -> impl std::fmt::Display {
+    chrono::Local::now().format("%H:%M:%S%.3f")
+}
+
+/// Cancelled by Ctrl+C, or after `stop_after`.
+fn stop_signal(stop_after: Option<Duration>) -> CancellationToken {
+    let stop = CancellationToken::new();
+    let token = stop.clone();
+    tokio::spawn(async move {
+        let time_up = async {
+            match stop_after {
+                Some(d) => tokio::time::sleep(d).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = time_up => {}
+        }
+        token.cancel();
+    });
+    stop
+}
+
+/// How often and how long the connection was lost.
+#[derive(Default)]
+struct Outages {
+    count: u32,
+    total: Duration,
+}
+
+impl Outages {
+    /// Report the lost connection and try again every [`RETRY`] until the
+    /// server is back. Fails when `stop` comes first.
+    async fn reconnect(
+        &mut self,
+        conn: &mut Connection,
+        opts: &ConnectOptions,
+        why: anyhow::Error,
+        stop: &CancellationToken,
+    ) -> anyhow::Result<()> {
+        let lost = Instant::now();
+        self.count += 1;
+        eprintln!(
+            "{}  CONNECTION LOST: {why:#} (trying again every {} s)",
+            now(),
+            RETRY.as_secs()
+        );
+        // The server may only be unreachable: close the old session beside,
+        // so that it does not go on next to the new one.
+        let old = conn.session.clone();
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(RETRY, old.disconnect()).await;
+        });
+        let mut last_error = String::new();
+        let attempts = async {
+            loop {
+                tokio::time::sleep(RETRY).await;
+                match Connection::connect(opts).await {
+                    Ok(c) => break c,
+                    Err(e) => {
+                        let e = format!("{e:#}");
+                        if e != last_error {
+                            eprintln!("{}  not back yet: {e}", now());
+                            last_error = e;
+                        }
+                    }
+                }
+            }
+        };
+        let back = tokio::select! {
+            c = attempts => Some(c),
+            _ = stop.cancelled() => None,
+        };
+        let down = lost.elapsed();
+        self.total += down;
+        let Some(c) = back else {
+            bail!(
+                "stopped without a connection (lost for {:.1} s)",
+                down.as_secs_f64()
+            );
+        };
+        *conn = c;
+        eprintln!(
+            "{}  CONNECTED AGAIN after {:.1} s",
+            now(),
+            down.as_secs_f64()
+        );
+        Ok(())
+    }
+
+    fn print(&self) {
+        if self.count > 0 {
+            println!(
+                "Connection lost {} time(s), {:.1} s in total.",
+                self.count,
+                self.total.as_secs_f64()
+            );
+        }
+    }
+}
+
 async fn monitor(
-    conn: &Connection,
+    conn: &mut Connection,
+    opts: &ConnectOptions,
     ids: &[NodeId],
     interval_ms: u64,
     stop_after: Option<Duration>,
 ) -> anyhow::Result<()> {
     let count = Arc::new(AtomicU64::new(0));
-    let (sub, _) = subscribe(conn, ids, interval_ms, count.clone(), true).await?;
+    let mut outages = Outages::default();
+    // Refused from the start: an error, not a lost connection.
+    let mut sub = subscribe(conn, ids, interval_ms, count.clone(), true)
+        .await?
+        .0;
     println!(
         "Monitoring {} item(s) every {interval_ms} ms. Ctrl+C to stop.",
         ids.len()
     );
-    match stop_after {
-        Some(d) => tokio::time::sleep(d).await,
-        None => {
-            let _ = tokio::signal::ctrl_c().await;
+    let stop = stop_signal(stop_after);
+    let result = loop {
+        let mut why = tokio::select! {
+            e = until_lost(conn) => e,
+            _ = stop.cancelled() => {
+                let _ = conn.session.delete_subscription(sub).await;
+                break Ok(());
+            }
+        };
+        // A new session has no subscriptions: make them again.
+        let again = loop {
+            if let Err(e) = outages.reconnect(conn, opts, why, &stop).await {
+                break Err(e);
+            }
+            match subscribe(conn, ids, interval_ms, count.clone(), true).await {
+                Ok((id, _)) => break Ok(id),
+                Err(e) => why = e,
+            }
+        };
+        match again {
+            Ok(id) => sub = id,
+            Err(e) => break Err(e),
+        }
+    };
+    println!("{} notification(s).", count.load(Ordering::Relaxed));
+    outages.print();
+    result
+}
+
+/// Returns the reason once the server does not answer any more.
+async fn until_lost(conn: &Connection) -> anyhow::Error {
+    // Server_ServerStatus_State, which every OPC UA server has.
+    let state = [NodeId::new(0, 2259u32)];
+    loop {
+        tokio::time::sleep(ALIVE_CHECK).await;
+        if let Err(e) = conn.read_values(&state).await {
+            return e;
         }
     }
-    let _ = conn.session.delete_subscription(sub).await;
-    println!("{} notification(s).", count.load(Ordering::Relaxed));
-    Ok(())
 }
 
 /// Create a subscription for `ids`. Returns its id and per-item statuses.
@@ -587,22 +737,56 @@ async fn subscribe(
 }
 
 async fn poll(
-    conn: &Connection,
+    conn: &mut Connection,
+    opts: &ConnectOptions,
     names: &[String],
     ids: &[NodeId],
     interval_ms: u64,
     count: Option<u64>,
 ) -> anyhow::Result<()> {
+    let interval = Duration::from_millis(interval_ms.max(1));
     let mut stats = Stats::default();
-    let mut ticker = tokio::time::interval(Duration::from_millis(interval_ms.max(1)));
+    let mut outages = Outages::default();
+    let mut ticker = tokio::time::interval(interval);
+    let stop = stop_signal(None);
     let mut n = 0u64;
-    loop {
+    let result = loop {
         tokio::select! {
             _ = ticker.tick() => {}
-            _ = tokio::signal::ctrl_c() => break,
+            _ = stop.cancelled() => break Ok(()),
         }
         let t = Instant::now();
-        let vals = conn.read_values(ids).await?;
+        let read = tokio::select! {
+            r = conn.read_values(ids) => r,
+            _ = stop.cancelled() => break Ok(()),
+        };
+        let vals = match read {
+            Ok(v) => v,
+            // Refused from the start: an error, not a lost connection.
+            Err(e) if stats.samples.is_empty() => break Err(e),
+            Err(e) => {
+                // With a number of reads, the missed ones count: it ends in
+                // time even if the server never comes back.
+                let until = stop.child_token();
+                if let Some(c) = count {
+                    let left = u32::try_from(c - n).unwrap_or(u32::MAX);
+                    let (left, until) = (interval.saturating_mul(left), until.clone());
+                    tokio::spawn(async move {
+                        tokio::time::sleep(left).await;
+                        until.cancel();
+                    });
+                }
+                if let Err(e) = outages.reconnect(conn, opts, e, &until).await {
+                    break Err(e);
+                }
+                n += (t.elapsed().as_nanos() / interval.as_nanos()).max(1) as u64;
+                if count.is_some_and(|c| n >= c) {
+                    break Ok(());
+                }
+                ticker.reset_immediately();
+                continue;
+            }
+        };
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         stats.add(ms);
         let text: Vec<String> = names
@@ -613,19 +797,17 @@ async fn poll(
                 format!("{n}={}", val.unwrap_or_else(|| "<none>".into()))
             })
             .collect();
-        println!(
-            "{}  {:>6.1} ms  {}",
-            chrono::Local::now().format("%H:%M:%S%.3f"),
-            ms,
-            text.join("  ")
-        );
+        println!("{}  {ms:>6.1} ms  {}", now(), text.join("  "));
         n += 1;
         if count.is_some_and(|c| n >= c) {
-            break;
+            break Ok(());
         }
+    };
+    if !stats.samples.is_empty() {
+        println!("{}", stats.summary("read round trip"));
     }
-    println!("{}", stats.summary("read round trip"));
-    Ok(())
+    outages.print();
+    result
 }
 
 // ------------------------------------------------------------------- test

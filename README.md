@@ -124,6 +124,14 @@ The client always connects to the URL you typed, even if the server advertises
 another host name in its endpoints (common with PLCs behind NAT or with
 `0.0.0.0`).
 
+**Lost connections:** when the server stops or no longer answers, `monitor` and
+`poll` print `CONNECTION LOST`, try again every 2 seconds, and carry on after
+`CONNECTED AGAIN`. At the end they print how often and how long the connection
+was lost. These messages go to stderr, the values to stdout. With
+`poll -c`, reads missed meanwhile count too, so it ends in time. The exit code
+is 1 if there is still no connection at the end. A connection that fails
+at the start is an error at once.
+
 ### `test`
 
 1. Connect (prints the security used and the connect time) and read the namespace table.
