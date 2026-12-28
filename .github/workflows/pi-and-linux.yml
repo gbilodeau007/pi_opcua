@@ -1,0 +1,136 @@
+# Tries the Raspberry Pi client with the Linux server, and the Raspberry Pi server with the Linux
+# client: Raspberry Pi OS (64 and 32 bit) and Debian as whole virtual computers on one network (see
+# .github/pi-and-linux.sh). Run it from the Actions tab ("Run workflow"): with the name of a release
+# it tries the files people download, without it builds the current code first. It doesn't change
+# any release.
+name: Raspberry Pi and Linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Release to try, e.g. v0.2.1 (empty = build the current code)
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  download:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      RELEASE: ${{ inputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the files of the release
+        if: inputs.release != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$RELEASE" -D dist -p '*linux-x86_64.tar.gz' -p '*raspberrypi*.tar.gz' -p SHA256SUMS
+          cd dist
+          sha256sum -c --ignore-missing SHA256SUMS
+          rm SHA256SUMS
+      - name: Build and pack
+        if: inputs.release == ''
+        run: |
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf
+          cargo build --release --locked --target x86_64-unknown-linux-musl \
+              --target aarch64-unknown-linux-musl --target armv7-unknown-linux-musleabihf
+          sh packaging/pack.sh x86_64-unknown-linux-musl linux-x86_64
+          sh packaging/pack.sh aarch64-unknown-linux-musl raspberrypi-aarch64
+          sh packaging/pack.sh armv7-unknown-linux-musleabihf raspberrypi-armv7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: downloads
+          path: dist/
+          if-no-files-found: error
+
+  card:
+    needs: download
+    strategy:
+      # The result of one system says nothing about the other
+      fail-fast: false
+      matrix:
+        include:
+          - { bits: 64, image: raspios_lite_arm64, arch: aarch64 }
+          - { bits: 32, image: raspios_lite_armhf, arch: armv7 }
+    name: Raspberry Pi OS with the server (${{ matrix.bits }} bit)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: downloads
+          path: downloads
+      - name: Tools
+        timeout-minutes: 15
+        run: |
+          # The package server sometimes stops answering, and apt would wait for it without end
+          apt() { sudo timeout -k 10 200 apt-get -q -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 "$@"; }
+          for try in 1 2 3 4; do
+              apt update && apt install -y --no-install-recommends qemu-utils && break
+              [ $try != 4 ] || exit 1
+              sudo dpkg --configure -a
+              sleep 10
+          done
+      - name: Raspberry Pi OS
+        run: |
+          url=$(curl -fsSIL -o /dev/null -w '%{url_effective}' https://downloads.raspberrypi.com/${{ matrix.image }}_latest)
+          echo "$url"
+          curl -fsSL --retry 3 -o "$(basename "$url")" "$url"
+          curl -fsSL --retry 3 "$url.sha256" | sha256sum -c
+          mv "$(basename "$url")" pi.img.xz
+          unxz pi.img.xz
+      - name: Put the server on the card
+        run: sudo bash .github/pi-card.sh pi.img downloads/*-${{ matrix.arch }}.tar.gz card
+      - uses: actions/upload-artifact@v4
+        with:
+          name: card-${{ matrix.bits }}
+          path: card/
+          compression-level: 0
+          retention-days: 1
+
+  try:
+    needs: card
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { bits: 64, system: arm64 }
+          - { bits: 32, system: armhf }
+    name: Raspberry Pi (${{ matrix.bits }} bit) and Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: downloads
+          path: downloads
+      - uses: actions/download-artifact@v4
+        with:
+          name: card-${{ matrix.bits }}
+          path: pi-card
+      - name: Tools
+        timeout-minutes: 15
+        run: |
+          # The package server sometimes stops answering, and apt would wait for it without end
+          apt() { sudo timeout -k 10 200 apt-get -q -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 "$@"; }
+          for try in 1 2 3 4; do
+              apt update && apt install -y --no-install-recommends qemu-system-x86 qemu-system-arm qemu-utils dnsmasq-base && break
+              [ $try != 4 ] || exit 1
+              sudo dpkg --configure -a
+              sleep 10
+          done
+          ls -l /dev/kvm
+      - name: Debian with the server
+        run: |
+          debian=https://cloud.debian.org/images/cloud/trixie/latest
+          curl -fsSL --retry 3 -O $debian/debian-13-genericcloud-amd64.qcow2
+          curl -fsSL --retry 3 $debian/SHA512SUMS | sha512sum -c --ignore-missing
+          sudo bash .github/linux-card.sh debian-13-genericcloud-amd64.qcow2 downloads/*-linux-x86_64.tar.gz linux-card
+      - name: Server and client together, both ways
+        run: sudo bash .github/pi-and-linux.sh pi-card linux-card ${{ matrix.system }}
