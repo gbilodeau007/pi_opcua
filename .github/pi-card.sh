@@ -8,6 +8,7 @@
 set -eu
 img=$1 download=$2 folder=$3
 root=/mnt/pi
+. "$(dirname "$0")/put-server.sh"
 mkdir -p "$root" "$folder"
 
 kernel=$(mktemp -d)
@@ -44,30 +45,8 @@ for unit in userconfig bluetooth ModemManager \
     ln -sf /dev/null "$root/etc/systemd/system/$unit.service"
 done
 
-mkdir -p "$root/opt/opcua" "$root/etc/systemd/system/multi-user.target.wants" "$root/etc/systemd/journald.conf.d"
-tar xzf "$download" --strip-components=1 --no-same-owner -C "$root/opt/opcua"
-cat > "$root/etc/systemd/system/opcua.service" <<'END'
-[Unit]
-Wants=network-online.target
-After=network-online.target
-[Service]
-WorkingDirectory=/opt/opcua
-ExecStartPre=/bin/sh -c '. /etc/os-release; echo "THIS IS $PRETTY_NAME, $(dpkg --print-architecture), kernel $(uname -r)"'
-ExecStart=/opt/opcua/pi_opcua_server -c /opt/opcua/pi_opcua_server.toml
-END
-ln -sf /etc/systemd/system/opcua.service "$root/etc/systemd/system/multi-user.target.wants/opcua.service"
-# The log goes to the serial port, and from there to the test
-printf '[Journal]\nForwardToConsole=yes\nTTYPath=/dev/ttyAMA0\n' > "$root/etc/systemd/journald.conf.d/99-try.conf"
-
-# SSH, with keys made here: the first start would take long to make its own
-ssh-keygen -q -t ed25519 -N '' -C try -f "$folder/key"
-install -d -m 700 "$root/root/.ssh"
-install -m 600 "$folder/key.pub" "$root/root/.ssh/authorized_keys"
-rm -f "$root"/etc/ssh/ssh_host_*
-ssh-keygen -A -f "$root"
+put_server "$root" "$download" "$folder" ttyAMA0
 ln -sf /dev/null "$root/etc/systemd/system/regenerate_ssh_host_keys.service"
-ln -sf /usr/lib/systemd/system/ssh.service "$root/etc/systemd/system/multi-user.target.wants/ssh.service"
-
 cp -a "$kernel"/modules/* "$root/lib/modules/"
 fstrim "$root" || true
 umount "$root"

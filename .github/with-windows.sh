@@ -1,16 +1,18 @@
 #!/bin/bash
-# Tries the Raspberry Pi server with the Windows client, and the Windows server with the Raspberry
-# Pi client, on Windows, in Git's bash:
-#   QEMU=qemu-system-aarch64.exe bash pi-and-windows.sh CARD-FOLDER WINDOWS-FOLDER ADDRESS arm64|armhf
-# CARD-FOLDER comes from pi-card.sh, ADDRESS is this computer's in the network, and the last one is
-# what the card's system must be (64 or 32 bit). The Raspberry Pi
-# is a whole virtual computer with an emulated ARM processor, behind QEMU's own router, which
-# passes port 4840 of this computer on to it (and 2222 for SSH). It isn't a real Pi: no Pi hardware, Debian's kernel.
+# Tries the server of a Raspberry Pi or a Linux PC with the Windows client, and the Windows server
+# with the client of the Raspberry Pi or Linux PC, on Windows, in Git's bash:
+#   QEMU=FOLDER-OF-QEMU bash with-windows.sh CARD-FOLDER WINDOWS-FOLDER ADDRESS arm64|armhf|amd64
+# CARD-FOLDER comes from pi-card.sh or linux-card.sh (amd64), ADDRESS is this computer's in the
+# network, and the last one is what the card's system must be. The Raspberry Pi or Linux PC is a
+# whole virtual computer with an emulated processor, behind QEMU's own router, which passes port
+# 4840 of this computer on to it (and 2222 for SSH). The Raspberry Pi isn't a real one: no Pi
+# hardware, Debian's kernel.
 set -u
 card=$1 windows=$(cd "$2" && pwd) windows_url=opc.tcp://$3:4841/ url=opc.tcp://$3:4840/ system=$4
 cd "$card"
 pi=""
 server=""
+other="Raspberry Pi"; [ "$system" != amd64 ] || other="Linux PC"
 starts=0
 # The emulated processor is slow
 patience=15000
@@ -20,15 +22,19 @@ pass() { echo "PASS $*"; }
 fail() {
     echo "::error::$*"
     for f in out monitor.log poll.log; do [ ! -e $f ] || { echo "--- $f"; tail -30 $f; }; done
-    echo "--- Raspberry Pi"; tail -60 "start-$starts.log" | tr -d '\r'
+    echo "--- $other"; tail -60 "start-$starts.log" | tr -d '\r'
     exit 1
 }
 power_on() {
     starts=$((starts + 1))
+    if [ "$system" = amd64 ]; then
+        set -- "$QEMU/qemu-system-x86_64.exe" -M q35 -cpu qemu64
+    else
+        set -- "$QEMU/qemu-system-aarch64.exe" -M virt -cpu cortex-a72 -kernel kernel -initrd initrd \
+            -append "root=/dev/vda2 rw rootwait net.ifnames=0 console=ttyAMA0"
+    fi
     # Git's bash must not take /dev/vda2 for a file of Windows
-    MSYS2_ARG_CONV_EXCL='*' "$QEMU" -M virt -accel tcg,thread=multi -cpu cortex-a72 -smp 4 -m 2048 \
-        -kernel kernel -initrd initrd \
-        -append "root=/dev/vda2 rw rootwait net.ifnames=0 console=ttyAMA0" \
+    MSYS2_ARG_CONV_EXCL='*' "$@" -accel tcg,thread=multi -smp 4 -m 2048 \
         -drive file=card.qcow2,if=none,id=card -device virtio-blk-pci,drive=card -device virtio-rng-pci \
         -netdev user,id=net,hostfwd=tcp:0.0.0.0:4840-:4840,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=net,id=lan \
         -display none -serial "file:start-$starts.log" -monitor tcp:127.0.0.1:4555,server=on,wait=off &
@@ -73,7 +79,7 @@ carries_on() { # carries_on AFTER-WHAT monitor|poll EXIT-CODE
     pass "$2 carries on after $1: $(grep '^Connection lost' "$2.log" | tr -d '\r')"
 }
 
-# The other way round: the server here, the client in the Raspberry Pi
+# The other way round: the server here, the client in the Raspberry Pi or Linux PC
 start_windows_server() {
     "$windows/pi_opcua_server.exe" -c "$windows/pi_opcua_server.toml" -p 4841 >> windows-server.log 2>&1 &
     server=$!
@@ -90,7 +96,7 @@ two_pi_clients() {
     on_pi "cd /root && rm -f *.log *.code
         nohup sh -c '$pi_client monitor Simulation.Counter -i 500 --seconds $1 > monitor.log 2>&1; echo \$? > monitor.code' > /dev/null 2>&1 &
         nohup sh -c '$pi_client -s encrypt poll Simulation.Counter -i 1000 -c $1 > poll.log 2>&1; echo \$? > poll.code' > /dev/null 2>&1 &" ||
-        fail "The clients do not start in the Raspberry Pi"
+        fail "The clients do not start in the $other"
     begin=$SECONDS
     until on_pi 'cd /root && grep -q "Simulation.Counter" monitor.log && grep -q "Simulation.Counter" poll.log'; do
         [ $((SECONDS - begin)) -lt 30 ] || fail "No values before the trouble"
@@ -100,7 +106,7 @@ two_pi_clients() {
 both_pi_clients_carry_on() { # AFTER-WHAT SECONDS-TO-WAIT-AT-MOST
     begin=$SECONDS
     until on_pi 'cd /root && [ -s monitor.code ] && [ -s poll.code ]'; do
-        [ $((SECONDS - begin)) -lt "$2" ] || fail "The clients in the Raspberry Pi do not end"
+        [ $((SECONDS - begin)) -lt "$2" ] || fail "The clients in the $other do not end"
         sleep 3
     done
     for c in monitor poll; do
@@ -109,15 +115,15 @@ both_pi_clients_carry_on() { # AFTER-WHAT SECONDS-TO-WAIT-AT-MOST
     done
 }
 
-step "Start the Raspberry Pi"
+step "Start the $other"
 power_on
 server_answers
 grep -aoE 'THIS IS .*' start-1.log | tr -d '\r' | head -1
-grep -aq "THIS IS .*, $system, kernel" start-1.log || fail "The server does not run in Raspberry Pi OS ($system)"
+grep -aq "THIS IS .*, $system, kernel" start-1.log || fail "The server does not run in $other's system ($system)"
 [ "$(grep -c 'logins:' out)" = 7 ] || fail "Not all 7 endpoints"
 pass "7 endpoints at $url"
 
-step "Raspberry Pi server, Windows client"
+step "$other server, Windows client"
 client test --write > out 2>&1 || fail "Communication test"
 pass "communication test: $(grep Result out | tr -d '\r')"
 grep 'round trip' out
@@ -133,14 +139,14 @@ sleep 2
 client read Status.Motor_Running > out 2>&1 && grep -q TRUE out || fail "The motor does not follow its command"
 pass "Motor_Running follows Motor_Start"
 
-step "Pull the Raspberry Pi's network cable for 30 s"
+step "Pull the $other's network cable for 30 s"
 two_clients 120
 cable off
 sleep 30
 cable on
 both_carry_on "a pulled cable"
 
-step "Power failure at the Raspberry Pi"
+step "Power failure at the $other"
 two_clients 420
 power_cut
 sleep 3
@@ -148,15 +154,15 @@ power_on
 server_answers
 both_carry_on "a power failure"
 
-step "Windows server, Raspberry Pi client"
+step "Windows server, $other client"
 mkdir -p ~/.ssh && cp key ~/.ssh/pi-key && chmod 600 ~/.ssh/pi-key
 begin=$SECONDS
 until on_pi true; do
-    [ $((SECONDS - begin)) -lt 180 ] || fail "The Raspberry Pi takes no commands"
+    [ $((SECONDS - begin)) -lt 180 ] || fail "The $other takes no commands"
     sleep 3
 done
 on_pi '. /etc/os-release; echo "The client runs in $PRETTY_NAME, $(dpkg --print-architecture)"' | tee out
-grep -q ", $system\$" out || fail "The client does not run in Raspberry Pi OS ($system)"
+grep -q ", $system\$" out || fail "The client does not run in $other's system ($system)"
 start_windows_server
 begin=$SECONDS
 until pi_client endpoints > out 2>&1; do
@@ -189,7 +195,7 @@ sleep 5
 start_windows_server
 both_pi_clients_carry_on "a crash of the server" 120
 
-step "Pull the Raspberry Pi's network cable for 30 s, with the client in it"
+step "Pull the $other's network cable for 30 s, with the client in it"
 two_pi_clients 120
 cable off
 sleep 30

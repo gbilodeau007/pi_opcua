@@ -1,0 +1,123 @@
+# Tries the Linux client with the Windows server, and the Linux server with the Windows client:
+# Debian as a whole virtual computer on a Windows computer at GitHub (see .github/with-windows.sh).
+# Run it from the Actions tab ("Run workflow"): with the name of a release it tries the files people
+# download, without it builds the current code first. It doesn't change any release.
+name: Linux and Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Release to try, e.g. v0.2.1 (empty = build the current code)
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  download:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      RELEASE: ${{ inputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the files of the release
+        if: inputs.release != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$RELEASE" -D dist -p '*windows*.zip' -p '*linux-x86_64.tar.gz' -p SHA256SUMS
+          cd dist
+          sha256sum -c --ignore-missing SHA256SUMS
+          rm SHA256SUMS
+      - name: Build and pack
+        if: inputs.release == ''
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gcc-mingw-w64-x86-64
+          rustup target add x86_64-pc-windows-gnu x86_64-unknown-linux-musl
+          cargo build --release --locked --target x86_64-pc-windows-gnu --target x86_64-unknown-linux-musl
+          sh packaging/pack.sh x86_64-pc-windows-gnu windows-x86_64
+          sh packaging/pack.sh x86_64-unknown-linux-musl linux-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: downloads
+          path: dist/
+          if-no-files-found: error
+
+  card:
+    needs: download
+    name: Debian with the server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: downloads
+          path: downloads
+      - name: Tools
+        timeout-minutes: 15
+        run: |
+          # The package server sometimes stops answering, and apt would wait for it without end
+          apt() { sudo timeout -k 10 200 apt-get -q -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 "$@"; }
+          for try in 1 2 3 4; do
+              apt update && apt install -y --no-install-recommends qemu-utils && break
+              [ $try != 4 ] || exit 1
+              sudo dpkg --configure -a
+              sleep 10
+          done
+      - name: Debian
+        run: |
+          debian=https://cloud.debian.org/images/cloud/trixie/latest
+          curl -fsSL --retry 3 -O $debian/debian-13-genericcloud-amd64.qcow2
+          curl -fsSL --retry 3 $debian/SHA512SUMS | sha512sum -c --ignore-missing
+      - name: Put the server on its disk
+        run: sudo bash .github/linux-card.sh debian-13-genericcloud-amd64.qcow2 downloads/*-linux-x86_64.tar.gz card
+      - uses: actions/upload-artifact@v4
+        with:
+          name: card
+          path: card/
+          compression-level: 0
+          retention-days: 1
+
+  try:
+    needs: card
+    name: Linux and Windows
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: downloads
+          path: downloads
+      - uses: actions/download-artifact@v4
+        with:
+          name: card
+          path: card
+      - name: QEMU, for the virtual Linux PC
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          # From MSYS2, which is part of GitHub's computer; its packages are signed
+          C:\msys64\usr\bin\bash.exe -lc "for i in 1 2 3; do pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-qemu && break; sleep 10; done"
+          C:\msys64\ucrt64\bin\qemu-system-x86_64.exe --version
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Unpack the Windows programs
+        shell: pwsh
+        run: |
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          Expand-Archive (Get-Item downloads\*windows*.zip) unpacked
+          $address = (Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4Address.IPAddress
+          "ADDRESS=$address" >> $env:GITHUB_ENV
+      - name: Server and client together, both ways
+        shell: bash
+        run: QEMU=/c/msys64/ucrt64/bin bash .github/with-windows.sh card unpacked/pi_opcua-v*/ "$ADDRESS" amd64
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs
+          path: card/*.log
+          if-no-files-found: warn

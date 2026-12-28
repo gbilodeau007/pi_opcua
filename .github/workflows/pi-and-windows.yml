@@ -1,6 +1,6 @@
 # Tries the Raspberry Pi server with the Windows client, and the Windows server with the Raspberry
 # Pi client: Raspberry Pi OS (64 and 32 bit) as a whole
-# virtual computer on a Windows computer at GitHub (see .github/pi-and-windows.sh). Run it from the
+# virtual computer on a Windows computer at GitHub (see .github/with-windows.sh). Run it from the
 # Actions tab ("Run workflow"): with the name of a release it tries the files people download,
 # without it builds the current code first. It doesn't change any release.
 name: Raspberry Pi and Windows
@@ -133,7 +133,7 @@ jobs:
           "ADDRESS=$address" >> $env:GITHUB_ENV
       - name: Server and client together, both ways
         shell: bash
-        run: QEMU=/c/msys64/ucrt64/bin/qemu-system-aarch64.exe bash .github/pi-and-windows.sh card unpacked/pi_opcua-v*/ "$ADDRESS" ${{ matrix.system }}
+        run: QEMU=/c/msys64/ucrt64/bin bash .github/with-windows.sh card unpacked/pi_opcua-v*/ "$ADDRESS" ${{ matrix.system }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
