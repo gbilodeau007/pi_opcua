@@ -1,14 +1,16 @@
 #!/bin/bash
-# Tries the Raspberry Pi server with the Windows client, on Windows, in Git's bash:
-#   QEMU=qemu-system-aarch64.exe bash pi-and-windows.sh CARD-FOLDER CLIENT-FOLDER ADDRESS arm64|armhf
+# Tries the Raspberry Pi server with the Windows client, and the Windows server with the Raspberry
+# Pi client, on Windows, in Git's bash:
+#   QEMU=qemu-system-aarch64.exe bash pi-and-windows.sh CARD-FOLDER WINDOWS-FOLDER ADDRESS arm64|armhf
 # CARD-FOLDER comes from pi-card.sh, ADDRESS is this computer's in the network, and the last one is
 # what the card's system must be (64 or 32 bit). The Raspberry Pi
 # is a whole virtual computer with an emulated ARM processor, behind QEMU's own router, which
-# passes port 4840 of this computer on to it. It isn't a real Pi: no Pi hardware, Debian's kernel.
+# passes port 4840 of this computer on to it (and 2222 for SSH). It isn't a real Pi: no Pi hardware, Debian's kernel.
 set -u
-card=$1 client=$(cd "$2" && pwd)/pi_opcua_client.exe url=opc.tcp://$3:4840/ system=$4
+card=$1 windows=$(cd "$2" && pwd) windows_url=opc.tcp://$3:4841/ url=opc.tcp://$3:4840/ system=$4
 cd "$card"
 pi=""
+server=""
 starts=0
 # The emulated processor is slow
 patience=15000
@@ -28,19 +30,19 @@ power_on() {
         -kernel kernel -initrd initrd \
         -append "root=/dev/vda2 rw rootwait net.ifnames=0 console=ttyAMA0" \
         -drive file=card.qcow2,if=none,id=card -device virtio-blk-pci,drive=card -device virtio-rng-pci \
-        -netdev user,id=net,hostfwd=tcp:0.0.0.0:4840-:4840 -device virtio-net-pci,netdev=net,id=lan \
+        -netdev user,id=net,hostfwd=tcp:0.0.0.0:4840-:4840,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=net,id=lan \
         -display none -serial "file:start-$starts.log" -monitor tcp:127.0.0.1:4555,server=on,wait=off &
     pi=$!
 }
 power_cut() { [ -z "$pi" ] || { kill -KILL $pi; wait $pi 2>/dev/null; pi=""; }; }
-trap power_cut EXIT
+trap 'crash_windows_server; power_cut' EXIT
 cable() { # cable on|off
     exec 3<>/dev/tcp/127.0.0.1/4555 || fail "The virtual computer has no controls"
     echo "set_link lan $1" >&3
     sleep 1
     exec 3>&-
 }
-client() { "$client" -u "$url" --timeout-ms $patience "$@"; }
+client() { "$windows/pi_opcua_client.exe" -u "$url" --timeout-ms $patience "$@"; }
 server_answers() {
     begin=$SECONDS
     until client endpoints > out 2>&1; do
@@ -59,12 +61,51 @@ two_clients() {
 both_carry_on() { # both_carry_on AFTER-WHAT
     for c in "monitor $m" "poll $p"; do
         set -- "$1" $c
-        wait "$3"; code=$?
-        [ $code = 0 ] || fail "$2 after $1: exit code $code"
-        grep -q 'CONNECTION LOST' "$2.log" || fail "$2 does not report the lost connection after $1"
-        sed '1,/CONNECTED AGAIN/d' "$2.log" | grep -q Simulation.Counter || fail "$2 gets no values after $1"
-        grep -E 'CONNECTION LOST|not back yet|CONNECTED AGAIN' "$2.log" | cut -c1-160 | sed 's/^/     /'
-        pass "$2 carries on after $1: $(grep '^Connection lost' "$2.log" | tr -d '\r')"
+        wait "$3"
+        carries_on "$1" "$2" $?
+    done
+}
+carries_on() { # carries_on AFTER-WHAT monitor|poll EXIT-CODE
+    [ "$3" = 0 ] || fail "$2 after $1: exit code $3"
+    grep -q 'CONNECTION LOST' "$2.log" || fail "$2 does not report the lost connection after $1"
+    sed '1,/CONNECTED AGAIN/d' "$2.log" | grep -q Simulation.Counter || fail "$2 gets no values after $1"
+    grep -E 'CONNECTION LOST|not back yet|CONNECTED AGAIN' "$2.log" | cut -c1-160 | sed 's/^/     /'
+    pass "$2 carries on after $1: $(grep '^Connection lost' "$2.log" | tr -d '\r')"
+}
+
+# The other way round: the server here, the client in the Raspberry Pi
+start_windows_server() {
+    "$windows/pi_opcua_server.exe" -c "$windows/pi_opcua_server.toml" -p 4841 >> windows-server.log 2>&1 &
+    server=$!
+}
+crash_windows_server() { [ -z "$server" ] || { kill -KILL $server; wait $server 2>/dev/null; server=""; }; }
+on_pi() {
+    ssh -q -i ~/.ssh/pi-key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        -o BatchMode=yes -o ConnectTimeout=30 root@127.0.0.1 "$1" < /dev/null
+}
+pi_client="/opt/opcua/pi_opcua_client -u $windows_url --timeout-ms $patience"
+pi_client() { on_pi "cd /root && $pi_client $*"; }
+# As two_clients. They go on without SSH, which may lose its connection too
+two_pi_clients() {
+    on_pi "cd /root && rm -f *.log *.code
+        nohup sh -c '$pi_client monitor Simulation.Counter -i 500 --seconds $1 > monitor.log 2>&1; echo \$? > monitor.code' > /dev/null 2>&1 &
+        nohup sh -c '$pi_client -s encrypt poll Simulation.Counter -i 1000 -c $1 > poll.log 2>&1; echo \$? > poll.code' > /dev/null 2>&1 &" ||
+        fail "The clients do not start in the Raspberry Pi"
+    begin=$SECONDS
+    until on_pi 'cd /root && grep -q "Simulation.Counter" monitor.log && grep -q "Simulation.Counter" poll.log'; do
+        [ $((SECONDS - begin)) -lt 30 ] || fail "No values before the trouble"
+        sleep 1
+    done
+}
+both_pi_clients_carry_on() { # AFTER-WHAT SECONDS-TO-WAIT-AT-MOST
+    begin=$SECONDS
+    until on_pi 'cd /root && [ -s monitor.code ] && [ -s poll.code ]'; do
+        [ $((SECONDS - begin)) -lt "$2" ] || fail "The clients in the Raspberry Pi do not end"
+        sleep 3
+    done
+    for c in monitor poll; do
+        on_pi "cat /root/$c.log" > $c.log
+        carries_on "$1" $c "$(on_pi "cat /root/$c.code")"
     done
 }
 
@@ -76,7 +117,7 @@ grep -aq "THIS IS .*, $system, kernel" start-1.log || fail "The server does not 
 [ "$(grep -c 'logins:' out)" = 7 ] || fail "Not all 7 endpoints"
 pass "7 endpoints at $url"
 
-step "Windows client"
+step "Raspberry Pi server, Windows client"
 client test --write > out 2>&1 || fail "Communication test"
 pass "communication test: $(grep Result out | tr -d '\r')"
 grep 'round trip' out
@@ -106,3 +147,51 @@ sleep 3
 power_on
 server_answers
 both_carry_on "a power failure"
+
+step "Windows server, Raspberry Pi client"
+mkdir -p ~/.ssh && cp key ~/.ssh/pi-key && chmod 600 ~/.ssh/pi-key
+begin=$SECONDS
+until on_pi true; do
+    [ $((SECONDS - begin)) -lt 180 ] || fail "The Raspberry Pi takes no commands"
+    sleep 3
+done
+on_pi '. /etc/os-release; echo "The client runs in $PRETTY_NAME, $(dpkg --print-architecture)"' | tee out
+grep -q ", $system\$" out || fail "The client does not run in Raspberry Pi OS ($system)"
+start_windows_server
+begin=$SECONDS
+until pi_client endpoints > out 2>&1; do
+    [ $((SECONDS - begin)) -lt 60 ] || fail "The Windows server does not answer"
+    sleep 1
+done
+[ "$(grep -c 'logins:' out)" = 7 ] || fail "Not all 7 endpoints"
+pass "7 endpoints at $windows_url"
+pi_client test --write > out 2>&1 || fail "Communication test"
+pass "communication test: $(grep Result out)"
+grep 'round trip' out
+for policy in Basic256Sha256 Aes128Sha256RsaOaep Aes256Sha256RsaPss; do
+    pi_client -s encrypt --policy $policy --user operator --password plc123 test --write > out 2>&1 || fail "Encrypted test ($policy)"
+    pass "the same encrypted with a login, $policy: $(grep Result out)"
+done
+pi_client -s encrypt --user operator --password wrong read Commands.Mode > out 2>&1 && fail "A wrong password is accepted"
+grep -q BadIdentityTokenRejected out || fail "A wrong password gives another error"
+pass "a wrong password is refused"
+# The Windows server's certificate must list the address the client uses
+pi_client -s encrypt --strict-certs --pki-dir strict read Commands.Mode > out 2>&1 && fail "An unknown certificate is accepted"
+grep -q BadCertificateUntrusted out || fail "An unknown certificate gives another error"
+on_pi 'cd /root && mkdir -p strict/trusted && mv strict/rejected/* strict/trusted/' || fail "No rejected certificate"
+pi_client -s encrypt --strict-certs --pki-dir strict read Commands.Mode > out 2>&1 || fail "The trusted certificate is refused"
+pass "an unknown server certificate is refused, and accepted once it is trusted"
+
+step "The Windows server crashes, and starts again after 5 s"
+two_pi_clients 60
+crash_windows_server
+sleep 5
+start_windows_server
+both_pi_clients_carry_on "a crash of the server" 120
+
+step "Pull the Raspberry Pi's network cable for 30 s, with the client in it"
+two_pi_clients 120
+cable off
+sleep 30
+cable on
+both_pi_clients_carry_on "a pulled cable" 200

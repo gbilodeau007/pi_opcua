@@ -1,8 +1,9 @@
-# Tries the Raspberry Pi server with the Windows client: Raspberry Pi OS (64 and 32 bit) as a whole
+# Tries the Raspberry Pi server with the Windows client, and the Windows server with the Raspberry
+# Pi client: Raspberry Pi OS (64 and 32 bit) as a whole
 # virtual computer on a Windows computer at GitHub (see .github/pi-and-windows.sh). Run it from the
 # Actions tab ("Run workflow"): with the name of a release it tries the files people download,
 # without it builds the current code first. It doesn't change any release.
-name: Raspberry Pi server, Windows client
+name: Raspberry Pi and Windows
 
 on:
   workflow_dispatch:
@@ -102,7 +103,7 @@ jobs:
         include:
           - { bits: 64, system: arm64 }
           - { bits: 32, system: armhf }
-    name: Raspberry Pi server (${{ matrix.bits }} bit), Windows client
+    name: Raspberry Pi (${{ matrix.bits }} bit) and Windows
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -123,14 +124,14 @@ jobs:
           C:\msys64\usr\bin\bash.exe -lc "for i in 1 2 3; do pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-qemu && break; sleep 10; done"
           C:\msys64\ucrt64\bin\qemu-system-aarch64.exe --version
           if ($LASTEXITCODE) { exit 1 }
-      - name: Unpack the client
+      - name: Unpack the Windows programs
         shell: pwsh
         run: |
           (Get-CimInstance Win32_OperatingSystem).Caption
           Expand-Archive (Get-Item downloads\*windows*.zip) unpacked
           $address = (Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4Address.IPAddress
           "ADDRESS=$address" >> $env:GITHUB_ENV
-      - name: Server and client together
+      - name: Server and client together, both ways
         shell: bash
         run: QEMU=/c/msys64/ucrt64/bin/qemu-system-aarch64.exe bash .github/pi-and-windows.sh card unpacked/pi_opcua-v*/ "$ADDRESS" ${{ matrix.system }}
       - uses: actions/upload-artifact@v4

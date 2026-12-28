@@ -1,9 +1,9 @@
 #!/bin/bash
-# Makes the card for a virtual Raspberry Pi whose OPC UA server starts by itself, on an ARM
-# computer with Linux:
+# Makes the card for a virtual Raspberry Pi whose OPC UA server starts by itself and that takes
+# commands over SSH, on an ARM computer with Linux:
 #   sudo bash pi-card.sh IMAGE DOWNLOAD.tar.gz FOLDER
-# IMAGE is a Raspberry Pi OS image, 64 or 32 bit; it is changed. FOLDER gets card.qcow2, kernel
-# and initrd. The virtual computer can't start the Pi's own kernel, so it gets Debian's, always
+# IMAGE is a Raspberry Pi OS image, 64 or 32 bit; it is changed. FOLDER gets card.qcow2, kernel,
+# initrd and the SSH key, which is made for this card only. The virtual computer can't start the Pi's own kernel, so it gets Debian's, always
 # with 64 bit: that is also how 32-bit Raspberry Pi OS starts on a Pi 4.
 set -eu
 img=$1 download=$2 folder=$3
@@ -58,6 +58,15 @@ END
 ln -sf /etc/systemd/system/opcua.service "$root/etc/systemd/system/multi-user.target.wants/opcua.service"
 # The log goes to the serial port, and from there to the test
 printf '[Journal]\nForwardToConsole=yes\nTTYPath=/dev/ttyAMA0\n' > "$root/etc/systemd/journald.conf.d/99-try.conf"
+
+# SSH, with keys made here: the first start would take long to make its own
+ssh-keygen -q -t ed25519 -N '' -C try -f "$folder/key"
+install -d -m 700 "$root/root/.ssh"
+install -m 600 "$folder/key.pub" "$root/root/.ssh/authorized_keys"
+rm -f "$root"/etc/ssh/ssh_host_*
+ssh-keygen -A -f "$root"
+ln -sf /dev/null "$root/etc/systemd/system/regenerate_ssh_host_keys.service"
+ln -sf /usr/lib/systemd/system/ssh.service "$root/etc/systemd/system/multi-user.target.wants/ssh.service"
 
 cp -a "$kernel"/modules/* "$root/lib/modules/"
 fstrim "$root" || true
