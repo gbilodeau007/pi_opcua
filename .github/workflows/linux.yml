@@ -3,6 +3,9 @@
 # Actions tab ("Run workflow"): with the name of a release it tries the file people download,
 # without it builds the current code first, the way the releases are built. It doesn't change any
 # release. The distributions run in containers, with the kernel of GitHub's computer.
+#
+# "two computers" tries them over a network, between two whole virtual computers (see
+# .github/two-computers.sh).
 name: Linux
 
 on:
@@ -79,3 +82,29 @@ jobs:
               mkdir /unpacked
               tar xzf /download/*.tar.gz -C /unpacked
               bash /try/try-programs.sh /unpacked/pi_opcua-v*/ "$VERSION"'
+
+  two-computers:
+    needs: download
+    name: two computers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-download
+          path: download
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils "linux-modules-extra-$(uname -r)"
+          ls -l /dev/kvm
+      - name: Debian for the server, Ubuntu for the client
+        run: |
+          debian=https://cloud.debian.org/images/cloud/trixie/latest
+          ubuntu=https://cloud-images.ubuntu.com/releases/24.04/release
+          curl -fsSL --retry 3 -O $debian/debian-13-genericcloud-amd64.qcow2 -O $ubuntu/ubuntu-24.04-server-cloudimg-amd64.img
+          curl -fsSL --retry 3 $debian/SHA512SUMS | sha512sum -c --ignore-missing
+          curl -fsSL --retry 3 $ubuntu/SHA256SUMS | sha256sum -c --ignore-missing
+      - name: Server and client on two computers
+        run: sudo bash .github/two-computers.sh download/*.tar.gz debian-13-genericcloud-amd64.qcow2 ubuntu-24.04-server-cloudimg-amd64.img
