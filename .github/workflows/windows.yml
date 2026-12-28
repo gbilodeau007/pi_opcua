@@ -1,0 +1,81 @@
+# Tries the Windows programs, server and client together, on Windows at GitHub (see
+# .github/try-programs.sh). Run it from the Actions tab ("Run workflow"): with the name of a
+# release it tries the file people download, without it builds the current code first, the way
+# the releases are built. It doesn't change any release.
+name: Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Release to try, e.g. v0.2.1 (empty = build the current code)
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  download:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    env:
+      RELEASE: ${{ inputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the file of the release
+        if: inputs.release != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$RELEASE" -D dist -p '*windows*.zip' -p SHA256SUMS
+          cd dist
+          sha256sum -c --ignore-missing SHA256SUMS
+      - name: Build and pack
+        if: inputs.release == ''
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gcc-mingw-w64-x86-64
+          rustup target add x86_64-pc-windows-gnu
+          cargo build --release --locked --target x86_64-pc-windows-gnu
+          sh packaging/pack.sh x86_64-pc-windows-gnu windows-x86_64
+      - name: Version
+        id: version
+        run: |
+          sha256sum dist/*.zip
+          echo "version=$(ls dist/*.zip | sed 's/.*pi_opcua-v\(.*\)-windows.*/\1/')" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-download
+          path: dist/*.zip
+          if-no-files-found: error
+
+  try:
+    needs: download
+    strategy:
+      # The result of one system says nothing about the other
+      fail-fast: false
+      matrix:
+        system: [windows-2022, windows-2025]
+    name: try (${{ matrix.system }})
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-download
+          path: download
+      - name: Unpack it
+        shell: pwsh
+        run: |
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          Expand-Archive (Get-Item download\*.zip) unpacked
+      - name: Server and client together
+        shell: bash
+        env:
+          VERSION: ${{ needs.download.outputs.version }}
+          # Git's bash must leave the server's address as it is
+          MSYS2_ENV_CONV_EXCL: PI_OPCUA_URL
+        run: bash .github/try-programs.sh unpacked/pi_opcua-v*/ "$VERSION"
