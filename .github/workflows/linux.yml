@@ -101,12 +101,14 @@ jobs:
           apt() { sudo timeout -k 10 200 apt-get -q -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 "$@"; }
           for try in 1 2 3 4; do
               apt update && apt install -y --no-install-recommends \
-                  qemu-system-x86 qemu-utils cloud-image-utils "linux-modules-extra-$(uname -r)" && break
+                  qemu-system-x86 qemu-utils cloud-image-utils && break
               [ $try != 4 ] || exit 1
               sudo dpkg --configure -a
               sleep 10
           done
           ls -l /dev/kvm
+          # For the slow network. Some kernels have it in a package of its own
+          sudo modprobe sch_netem || { apt install -y "linux-modules-extra-$(uname -r)" && sudo modprobe sch_netem; }
       - name: Debian for the server, Ubuntu for the client
         run: |
           debian=https://cloud.debian.org/images/cloud/trixie/latest
